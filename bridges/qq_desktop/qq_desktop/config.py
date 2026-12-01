@@ -33,6 +33,8 @@ def validate(raw):
     out.setdefault('backend', 'generic')
     require(out['backend'] in ('generic', 'qqnt_private'), 'Unknown desktop backend')
     native = out['backend'] == 'qqnt_private'
+    fast_private = out.get('fast_private', False)
+    require(type(fast_private) is bool and (not fast_private or native), 'Fast private mode requires the QQNT backend')
     if native:
         q = dict(out.get('qqnt', {}))
         for key in ('main', 'self_avatar', 'profile'):
@@ -47,7 +49,9 @@ def validate(raw):
     require(type(out['port']) is int and 1024 <= out['port'] <= 65535, 'Invalid port')
     require(isinstance(out['app_name'], str) and 0 < len(out['app_name']) <= 100, 'Invalid application name')
     for key in ('poll_seconds', 'send_interval_seconds'):
-        require(type(out[key]) in (int, float) and 1 <= out[key] <= 60, 'Polling/send intervals must be 1..60 seconds')
+        minimum = 0.2 if fast_private and key == 'poll_seconds' else 1
+        require(type(out[key]) in (int, float) and minimum <= out[key] <= 60,
+                f'{key} must be {minimum}..60 seconds')
     require(isinstance(raw.get('bindings', []), list) and len(raw.get('bindings', [])) <= 32, 'At most 32 conversations')
     bindings = []
     for entry in raw.get('bindings', []):

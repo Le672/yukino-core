@@ -2,8 +2,8 @@
 
 QQ numbers come from the native profile's labelled numeric field. They never
 come from names, message text or a nickname-to-ID table. Group/media are absent.
-Every read/send opens peer -> self -> peer profiles and requires real field
-transitions. Use a dedicated desktop; concurrent manual chat changes pause it.
+Full verification opens profiles and requires real field transitions. Optional
+fast mode checks continuity against controls and message rows observed after full verification.
 """
 import hashlib
 import re
@@ -72,13 +72,21 @@ class QQNTPrivateDesktop(AtspiDesktop):
         main = self.main()
         header = self.one_class(main, 'chat-header')
         nodes = list(self.walk(header))
-        # These are native QQ header controls, outside names/message bodies.
-        # This pinned mode requires the private contact-status + create-group
-        # toolbar combination. Unknown/group header layouts fail closed.
-        if (any((n.get_attributes() or {}).get('id') == 'id-func-bar-group_application' for n, _ in nodes) or
-            not any((n.get_attributes() or {}).get('id') == 'id-func-bar-group_building' for n, _ in nodes) or
-            sum(n.get_role_name() == 'push button' and n.get_name().startswith('在线状态 ') for n, _ in nodes) != 1):
+        controls = [(node, node.get_attributes() or {}) for node, _ in nodes]
+        ids = [attrs.get('id') for _, attrs in controls]
+        # QQ 3.2.35 can omit contact status. Its friend chat still exposes the
+        # complete native call toolbar. Numeric identity is verified separately.
+        call_controls = ('id-func-bar-telephone', 'id-func-bar-video_on', 'id-func-bar-share_screen')
+        contact_count = sum('chat-header__contact-name' in attrs.get('class', '').split()
+                            and node.get_role_name() == 'push button' for node, attrs in controls)
+        friend_toolbar = contact_count == 1 and all(ids.count(control) == 1 for control in call_controls)
+        if 'id-func-bar-group_application' in ids or ids.count('id-func-bar-group_building') != 1:
             raise UiError('QQNT native private conversation markers are missing')
+        if not friend_toolbar:
+            status_count = sum(node.get_role_name() == 'push button' and node.get_name().startswith('在线状态 ')
+                               for node, _ in controls)
+            if status_count != 1:
+                raise UiError('QQNT native private conversation markers are missing')
         return main
 
     def profile(self):
@@ -184,6 +192,19 @@ class QQNTPrivateDesktop(AtspiDesktop):
                     return
         self.open_control(self.peer_avatar(main))
 
+    def verify_peer_profile(self, main, binding):
+        if not binding.get('notices', {}).get('verified'):
+            # Normal text conversations can open the most recent incoming
+            # avatar directly. Older clients keep the original profile route.
+            try:
+                self.open_control(self.peer_avatar(main))
+                self.wait_profile(binding['id'])
+                return
+            except UiError:
+                self.dismiss_profile()
+        self.open_peer_profile(main)
+        self.wait_profile(binding['id'])
+
     def jump_profile(self, actor):
         action = actor.get_action_iface()
         choices = [] if not action else [i for i in range(self.api.Action.get_n_actions(action))
@@ -205,16 +226,14 @@ class QQNTPrivateDesktop(AtspiDesktop):
         try:before=self.profile()[0]
         except (UiError,ValueError):before=None
         if before is None or before==self.config['self_id']:
-            self.open_peer_profile(main)
-            self.wait_profile(binding['id'])
+            self.verify_peer_profile(main, binding)
         # Require two actual changes: non-self -> self -> peer. If the field
         # already contains self, first establish a different peer baseline.
         self.dismiss_profile()
         self.open_control(self.find(main, self.config['qqnt']['self_avatar']))
         self.wait_profile(self.config['self_id'])
         self.dismiss_profile()
-        self.open_peer_profile(main)
-        self.wait_profile(binding['id'])
+        self.verify_peer_profile(main, binding)
         self.close_verified_profile(binding['id'])
         self.proof_at = time.monotonic()
         return self.main()
@@ -222,6 +241,9 @@ class QQNTPrivateDesktop(AtspiDesktop):
     def ready(self):
         # Status/diagnostics are read-only. A real operation establishes proof.
         try:
+            if self.config.get('enabled') and self.config.get('fast_private'):
+                if self.check_private_view(self.config['bindings'][0]) is not None:
+                    return True
             return self.available() and time.monotonic() - self.proof_at < 30 and self.profile()[0] == self.config['bindings'][0]['id']
         except Exception:
             return False
@@ -252,7 +274,9 @@ class QQNTPrivateDesktop(AtspiDesktop):
         return value
 
     def native_rows(self, main):
-        history = self.one_class(main, 'ml-list')
+        return self.history_rows(self.one_class(main, 'ml-list'))
+
+    def history_rows(self, history):
         if history.get_child_count() > 500:
             raise UiError('Visible history exceeds 500 rows')
         rows, keys = [], set()
@@ -347,12 +371,80 @@ class QQNTPrivateDesktop(AtspiDesktop):
         main = self.select(binding) if navigate else self.main()
         return self.read_rows(main, binding)
 
-    def send(self, binding, text):
-        self.phase='identity'
+    def poll_snapshot(self, binding):
+        # Row IDs only decide whether there is work. They never authorize
+        # an event or a send on their own.
+        cached = getattr(self, '_poll_cursor', None)
+        fast_mode = self.config.get('fast_private', False)
+        if fast_mode:
+            fast = self.check_private_view(binding)
+            if fast:
+                rows = fast[1]
+                ids = tuple(key for key, _ in rows)
+                if ids == getattr(self, '_private_row_ids', None):
+                    return None
+                messages = self.parse_rows(rows, binding)
+                current = self.check_private_view(binding)
+                if current is None or ids != tuple(key for key, _ in current[1]):
+                    raise UiError('Private conversation changed while reading; no event was emitted')
+                self._private_row_ids = ids
+                return messages
+        if cached and cached[0] is self.config and cached[1] == binding['id'] and time.monotonic() < cached[2]:
+            main = self.main()
+            observed = (main.get_process_id(), tuple(key for key, _ in self.native_rows(main)))
+            if observed == cached[3]:
+                return None
+        self._poll_cursor = None
         main = self.select(binding)
-        self.phase='draft_guard'
-        before = {key for key, _ in self.native_rows(main)}
+        rows = self.native_rows(main)
+        messages = self.parse_rows(rows, binding)
+        if fast_mode:
+            self.remember_private_view(binding, main, rows, messages)
+            self._private_row_ids = tuple(key for key, _ in rows)
+        # Recheck even when IDs stay unchanged: QQ may finish loading an existing row.
+        observed = (main.get_process_id(), tuple(key for key, _ in rows))
+        self._poll_cursor = (self.config, binding['id'], time.monotonic() + 15, observed)
+        return messages
+
+    def private_view(self, main):
         editor = self.one_class(main, 'ExEditor-qq-msg-editor', 'section')
+        history = self.one_class(main, 'ml-list')
+        return main, main.get_process_id(), history, editor
+
+    def remember_private_view(self, binding, main, rows, messages):
+        if not self.config.get('fast_private') or binding.get('notices', {}).get('verified'):
+            return
+        peer_rows = {m['key'] for m in messages if m['user_id'] == binding['id'] and not m.get('notice')}
+        anchors = {key for key, _ in rows if hashlib.sha256(('qqnt-message:' + key).encode()).hexdigest() in peer_rows}
+        if len(anchors) >= 2:
+            self._private_proof = (self.config, binding['id'], time.monotonic() + 90,
+                                   self.private_view(main), anchors)
+
+    def check_private_view(self, binding, *, before_send=False):
+        proof = getattr(self, '_private_proof', None)
+        self._private_proof = None
+        if (not self.config.get('enabled') or not proof or proof[0] is not self.config or
+                proof[1] != binding['id'] or time.monotonic() >= proof[2]):
+            return None
+        main = self.private_main() if before_send else self.main()
+        view = self.private_view(main)
+        if view != proof[3]:
+            return None
+        rows = self.history_rows(view[2])
+        if len(proof[4].intersection(key for key, _ in rows)) < 2:
+            return None
+        self._private_proof = proof
+        return main, rows, view[3]
+
+    def send(self, binding, text):
+        started = time.monotonic()
+        timings = {}
+        self.phase='identity'
+        fast = self.check_private_view(binding) if self.config.get('fast_private') else None
+        main = fast[0] if fast else self.select(binding)
+        self.phase='draft_guard'
+        before = {key for key, _ in (fast[1] if fast else self.native_rows(main))}
+        editor = fast[2] if fast else self.one_class(main, 'ExEditor-qq-msg-editor', 'section')
         if self.static_text(editor, editor=True):
             raise UiError('An existing draft is present; it was not overwritten')
         if not self.api.Component.grab_focus(editor.get_component_iface()):
@@ -361,19 +453,30 @@ class QQNTPrivateDesktop(AtspiDesktop):
             from .native_input import X11Clipboard
             self._input = X11Clipboard()
         rect = self.api.Component.get_extents(main.get_component_iface(), self.api.CoordType.SCREEN)
+        timings['prepare_ms'] = round((time.monotonic() - started) * 1000)
         self.phase='paste'
         self._input.paste(text, (rect.x, rect.y, rect.width, rect.height), main.get_process_id(),
                           lambda: self.static_text(editor, editor=True))
-        # Re-open the actual numeric profiles immediately before the only Send
-        # click. Do not trust a cached card, nickname, editor name or foreground.
+        timings['pasted_at_ms'] = round((time.monotonic() - started) * 1000)
+        # Recheck the live controls and anchored history, or perform full
+        # verification again if the operation began on the strict path.
         self.phase='identity_recheck'
-        main = self.select(binding)
-        editor = self.one_class(main, 'ExEditor-qq-msg-editor', 'section')
+        if fast:
+            current = self.check_private_view(binding, before_send=True)
+            if current is None:
+                raise UiError('Verified private conversation changed after paste; nothing was sent')
+            main = current[0]
+            editor = current[2]
+            self._input.verify_focus((rect.x, rect.y, rect.width, rect.height), main.get_process_id())
+        else:
+            main = self.select(binding)
+            editor = self.one_class(main, 'ExEditor-qq-msg-editor', 'section')
         if self.static_text(editor, editor=True) != text:
             raise UiError('Draft readback does not match; no send was attempted')
         try:
             self.phase='click'
             self.activate(self.one_class(main, 'send-msg', 'push button'))
+            timings['clicked_at_ms'] = round((time.monotonic() - started) * 1000)
             self.phase='confirmation'
             for _ in range(40):
                 found = []
@@ -385,6 +488,8 @@ class QQNTPrivateDesktop(AtspiDesktop):
                         found.append(key)
                 if len(found) == 1:
                     self.phase='confirmed'
+                    self.last_send_timing = {**timings, 'confirmed_at_ms': round((time.monotonic() - started) * 1000),
+                                             'fast': fast is not None}
                     return hashlib.sha256(('qqnt-message:' + found[0]).encode()).hexdigest()
                 if len(found) > 1:
                     break

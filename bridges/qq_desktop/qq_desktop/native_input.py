@@ -108,6 +108,20 @@ class X11Clipboard:
             raise UiError('A modifier or mouse button is held; release it in the remote desktop')
         return rx.value, ry.value
 
+    def verify_focus(self, rect, pid):
+        display = self.x.XOpenDisplay(os.environ.get('DISPLAY', '').encode())
+        if not display:
+            raise UiError('Cannot open the calibrated X11 display')
+        try:
+            window = self._window(display, rect, pid)
+            self._idle_keyboard(display)
+            focus, revert = c.c_ulong(), c.c_int()
+            self.x.XGetInputFocus(display, c.byref(focus), c.byref(revert))
+            if focus.value != window:
+                raise UiError('Native QQ lost keyboard focus before send')
+        finally:
+            self.x.XCloseDisplay(display)
+
     def paste(self, text, rect, pid, readback):
         display = self.x.XOpenDisplay(os.environ.get('DISPLAY', '').encode())
         if not display:

@@ -84,7 +84,7 @@ class Bridge:
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='qq-desktop-ui')
         self.seeded=set(); self.next_binding=0; self.last_send=0
         self.last_error='';self.started=time.time()
-        self.metrics={'polls':0,'events':0,'poke_events':0,'sends_confirmed':0,'sends_uncertain':0}
+        self.metrics={'polls':0,'idle_polls':0,'events':0,'poke_events':0,'sends_confirmed':0,'sends_uncertain':0}
         self.connections={'api':0,'events':0};self.last_poll_at=None;self.last_event_at=None
 
     async def ui(self,method,*args):
@@ -118,7 +118,10 @@ class Bridge:
         if key is not None and (not isinstance(key,str) or not 1<=len(key)<=128): raise ValueError('Invalid idempotency key')
         key=key or str(uuid.uuid4())
         async with self.lock:
-            if not self.config['enabled'] or not await self.available(): raise UiError('QQ is offline or not calibrated')
+            # The QQNT send operation verifies the private window itself.
+            # Other drivers still rely on the separate availability gate.
+            if not self.config['enabled'] or (not hasattr(self.driver, 'check_private_view') and not await self.available()):
+                raise UiError('QQ is offline or not calibrated')
             if media:
                 m=binding.get('attachments',{})
                 if not m.get('verified') or media['type'] not in m.get('kinds',[]):raise UiError('Attachment flow has not been calibrated for this conversation')
@@ -139,16 +142,27 @@ class Bridge:
             mid,_=self.store.observe(kind+':'+str(target),'out:'+rowkey)
             self.store.complete(key,mid)
             self.metrics['sends_confirmed']+=1
+            if not media and getattr(self.driver, 'last_send_timing', None):
+                self.metrics['last_send_timing'] = self.driver.last_send_timing
             return {'message_id':mid,'ui_confirmed':True,'recipient_receipt_verified':False}
 
     async def poll(self):
         if not self.config['enabled'] or not self.config['bindings']:return []
         async with self.lock:
-            if not await self.available():return []
+            if not self.config['enabled'] or not self.config['bindings']:return []
+            native_poll = hasattr(self.driver, 'poll_snapshot')
+            if not native_poll and not await self.available():return []
             binding=self.config['bindings'][self.next_binding%len(self.config['bindings'])]
             self.next_binding+=1
-            rows=await self.ui('snapshot',binding)
+            started = time.monotonic()
+            rows=await self.ui('poll_snapshot' if native_poll else 'snapshot',binding)
+            elapsed_ms = round((time.monotonic() - started) * 1000)
             self.metrics['polls']+=1;self.last_poll_at=int(time.time())
+            if rows is None:
+                self.metrics['idle_polls']+=1
+                self.metrics['last_idle_poll_ms'] = elapsed_ms
+                return []
+            self.metrics['last_verified_poll_ms'] = elapsed_ms
             scope=binding['kind']+':'+binding['id']; first=scope not in self.seeded; result=[]
             for row in rows:
                 mid,new=self.store.observe(scope,row['key'])

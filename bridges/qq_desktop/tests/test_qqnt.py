@@ -82,7 +82,7 @@ class QQNTTests(unittest.TestCase):
             self.assertEqual(rect, (100, 80, 960, 640)); self.assertEqual(pid, 123)
             self.assertEqual(readback(), '')
             self.editor.children = [Node(role='static', text=transform(text))]
-        self.driver._input = SimpleNamespace(paste=paste)
+        self.driver._input = SimpleNamespace(paste=paste, verify_focus=lambda *_: None)
 
     def test_real_profile_transitions_and_private_direction_not_nicknames(self):
         self.assertFalse(self.driver.ready())
@@ -189,6 +189,69 @@ class QQNTTests(unittest.TestCase):
     def test_readonly_status_and_diagnostics_do_not_open_profiles(self):
         self.driver.ready(); d = self.driver.diagnose()
         self.assertTrue(d['no_qq_message_sent']); self.assertEqual(self.changes, []); self.assertEqual(self.opens, [])
+
+    def test_friend_toolbar_accepts_new_client_without_online_status(self):
+        toolbar = ['telephone', 'video_on', 'share_screen', 'group_building']
+        header = Node(css='chat-header', children=[self.header] + [
+            Node(attrs={'id': 'id-func-bar-' + control}) for control in toolbar])
+        self.frame.children.append(header)
+        self.assertIs(QQNTPrivateDesktop.private_main(self.driver), self.frame)
+        header.children.append(Node(attrs={'id': 'id-func-bar-group_application'}))
+        with self.assertRaises(UiError): QQNTPrivateDesktop.private_main(self.driver)
+        header.children.pop()
+        header.children.pop(1)
+        with self.assertRaises(UiError): QQNTPrivateDesktop.private_main(self.driver)
+
+    def test_text_chat_verifies_avatar_before_scanning_for_poke_rows(self):
+        binding = {**self.b, 'notices': {'verified': False}}
+        self.driver.open_peer_profile = lambda _: self.fail('successful avatar must avoid the older profile route')
+        self.driver.verify_peer_profile(self.frame, binding)
+        self.assertEqual(self.changes, ['10002'])
+
+    def test_poll_only_skips_unchanged_rows_until_identity_refresh(self):
+        with patch('qq_desktop.qqnt.time.monotonic', return_value=100) as clock:
+            self.assertEqual(len(self.driver.poll_snapshot(self.b)), 1)
+            self.changes.clear()
+            self.assertIsNone(self.driver.poll_snapshot(self.b))
+            self.assertEqual(self.changes, [])
+
+            self.history.children.append(text_row('1234567890000000042', '新消息'))
+            self.assertEqual(self.driver.poll_snapshot(self.b)[-1]['text'], '新消息')
+            self.assertIn('10001', self.changes)
+            self.assertIsNone(self.driver.poll_snapshot(self.b))
+
+            clock.return_value = 115
+            self.assertEqual(len(self.driver.poll_snapshot(self.b)), 2)
+            self.driver.config = copy.deepcopy(self.driver.config)
+            self.assertEqual(len(self.driver.poll_snapshot(self.b)), 2)
+
+    def seed_fast_private(self):
+        self.driver.config['fast_private'] = True
+        self.b['notices']['verified'] = False
+        self.history.children.append(text_row('1234567890000000042', '第二条'))
+        self.driver.poll_snapshot(self.b)
+        self.changes.clear()
+
+    def test_fast_private_polls_and_sends_without_reopening_profiles(self):
+        self.seed_fast_private()
+        self.history.children.append(text_row('1234567890000000043', '/ping'))
+        self.assertEqual(self.driver.poll_snapshot(self.b)[-1]['text'], '/ping')
+        self.input()
+        self.driver.send(self.b, 'pong')
+        self.assertEqual(self.changes, [])
+        self.assertEqual(self.clicks, 1)
+
+    def test_fast_private_stops_if_conversation_changes_after_paste(self):
+        self.seed_fast_private()
+        self.input()
+        paste = self.driver._input.paste
+        def switch(*args):
+            paste(*args)
+            self.history.children[:] = [text_row('1234567890000000789', '同名会话')]
+        self.driver._input.paste = switch
+        with self.assertRaisesRegex(UiError, 'conversation changed'):
+            self.driver.send(self.b, 'pong')
+        self.assertEqual(self.clicks, 0)
 
     def test_native_group_header_is_rejected_even_when_owner_sent_every_visible_message(self):
         header = Node(css='chat-header', children=[Node(attrs={'id': 'id-func-bar-group_building'}),
