@@ -1,13 +1,49 @@
 from types import SimpleNamespace
 import io
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from qq_desktop.atspi import UiError
 from qq_desktop.native_input import X11Clipboard
 
 
 class NativeInputTests(unittest.TestCase):
+    def test_reparented_client_raises_its_frame_before_clicking(self):
+        driver = X11Clipboard.__new__(X11Clipboard)
+        driver._window = Mock(return_value=42)
+        driver._idle_keyboard = Mock(return_value=(30, 40))
+
+        def tree(display, window, root, parent, children, count):
+            root._obj.value = 1
+            parent._obj.value = {42: 20, 20: 1}[window]
+            return 1
+
+        driver.x = SimpleNamespace(
+            XOpenDisplay=Mock(return_value=1), XDefaultRootWindow=Mock(return_value=1),
+            XQueryTree=tree, XRaiseWindow=Mock(), XSetInputFocus=Mock(), XSync=Mock(),
+            XCloseDisplay=Mock(),
+        )
+        driver.xt = SimpleNamespace(XTestFakeMotionEvent=Mock(return_value=1),
+                                    XTestFakeButtonEvent=Mock(return_value=1))
+        with patch('qq_desktop.native_input.time.sleep'):
+            driver.click((20, 30, 20, 20), (0, 0, 100, 100), 123)
+
+        driver.x.XRaiseWindow.assert_called_once_with(1, 20)
+        driver.x.XSetInputFocus.assert_called_once_with(1, 42, 2, 0)
+        driver._idle_keyboard.assert_called_with(1, expected_frame=20)
+        self.assertEqual(driver.xt.XTestFakeButtonEvent.call_count, 2)
+
+    def test_pointer_over_another_frame_is_rejected(self):
+        driver = X11Clipboard.__new__(X11Clipboard)
+
+        def query(display, window, root, child, rx, ry, wx, wy, mask):
+            child._obj.value = 21
+            return 1
+
+        driver.x = SimpleNamespace(XDefaultRootWindow=Mock(return_value=1), XQueryPointer=query)
+        with self.assertRaisesRegex(UiError, 'Another window covers'):
+            driver._idle_keyboard(1, expected_frame=20)
+
     def test_held_alt_ctrl_shift_super_and_mouse_are_rejected_without_releasing_them(self):
         d = X11Clipboard.__new__(X11Clipboard)
         for mask in (1, 4, 8, 32, 64, 128, 256, 4096, 0, 2, 16):

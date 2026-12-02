@@ -96,7 +96,27 @@ class X11Clipboard:
             raise UiError('Native QQ window PID/geometry is missing or ambiguous')
         return matches[0]
 
-    def _idle_keyboard(self, display):
+    def _top_level(self, display, client):
+        root = self.x.XDefaultRootWindow(display)
+        window = client
+        for _ in range(6):
+            actual_root, parent = c.c_ulong(), c.c_ulong()
+            children, count = c.POINTER(c.c_ulong)(), c.c_uint()
+            try:
+                if not self.x.XQueryTree(display, window, c.byref(actual_root), c.byref(parent),
+                                         c.byref(children), c.byref(count)):
+                    break
+            finally:
+                if children:
+                    self.x.XFree(children)
+            if actual_root.value != root or not parent.value:
+                break
+            if parent.value == root:
+                return window
+            window = parent.value
+        raise UiError('Cannot identify the window manager frame for the verified QQ client')
+
+    def _idle_keyboard(self, display, *, expected_frame=None):
         root, child = c.c_ulong(), c.c_ulong()
         rx, ry, wx, wy = (c.c_int() for _ in range(4))
         mask = c.c_uint()
@@ -106,6 +126,8 @@ class X11Clipboard:
         # Caps/Num Lock are harmless here. Never release a user's held modifiers.
         if mask.value & (1 | 4 | 8 | 32 | 64 | 128 | 0x1f00):
             raise UiError('A modifier or mouse button is held; release it in the remote desktop')
+        if expected_frame is not None and child.value != expected_frame:
+            raise UiError('Another window covers the verified QQ control')
         return rx.value, ry.value
 
     def paste(self, text, rect, pid, readback):
@@ -178,7 +200,10 @@ class X11Clipboard:
         try:
             window=self._window(display, frame_rect, pid)
             self._idle_keyboard(display)
-            self.x.XRaiseWindow(display,window)
+            # The window manager may place the client in a separate frame.
+            # Raising only the client leaves an overlapping chat window on top.
+            frame = self._top_level(display, window)
+            self.x.XRaiseWindow(display, frame)
             self.x.XSetInputFocus(display,window,2,0)
             self.x.XSync(display,False)
             x, y, w, h = rect; fx, fy, fw, fh = frame_rect
@@ -188,11 +213,12 @@ class X11Clipboard:
             if not self.xt.XTestFakeMotionEvent(display, -1, cx, cy, 0):
                 raise UiError('The native mouse motion was rejected')
             self.x.XSync(display, False)
-            if self._idle_keyboard(display) != (cx, cy):
+            if self._idle_keyboard(display, expected_frame=frame) != (cx, cy):
                 raise UiError('The native pointer did not reach the verified QQ control')
             if button is None:
                 return
             time.sleep(.08)
+            self._idle_keyboard(display, expected_frame=frame)
             try:
                 if not self.xt.XTestFakeButtonEvent(display, button, True, 0):
                     raise UiError('The native mouse click was rejected')
