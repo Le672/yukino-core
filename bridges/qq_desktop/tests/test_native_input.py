@@ -1,3 +1,4 @@
+import ctypes
 from types import SimpleNamespace
 import io
 import unittest
@@ -8,6 +9,35 @@ from qq_desktop.native_input import X11Clipboard
 
 
 class NativeInputTests(unittest.TestCase):
+    def test_hidden_same_pid_and_geometry_does_not_make_window_ambiguous(self):
+        driver = X11Clipboard.__new__(X11Clipboard)
+        children = (ctypes.c_ulong * 2)(42, 43)
+        driver._pid = Mock(return_value=123)
+
+        def tree(display, window, root, parent, result, count):
+            if window == 1:
+                ctypes.cast(result, ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)))[0] = children
+                count._obj.value = len(children)
+            return 1
+
+        def geometry(display, window, root, x, y, width, height, border, depth):
+            width._obj.value = 100
+            height._obj.value = 100
+            return 1
+
+        def attributes(display, window, result):
+            result._obj.map_state = 2 if window == 43 else 0
+            return 1
+
+        driver.x = SimpleNamespace(
+            XDefaultRootWindow=Mock(return_value=1), XQueryTree=tree, XGetGeometry=geometry,
+            XTranslateCoordinates=Mock(return_value=1), XFree=Mock(), XGetWindowAttributes=attributes,
+        )
+        self.assertEqual(driver._window(1, (0, 0, 100, 100), 123), 43)
+        driver.x.XGetWindowAttributes = lambda display, window, result: attributes(display, 43, result)
+        with self.assertRaisesRegex(UiError, 'ambiguous'):
+            driver._window(1, (0, 0, 100, 100), 123)
+
     def test_reparented_client_raises_its_frame_before_clicking(self):
         driver = X11Clipboard.__new__(X11Clipboard)
         driver._window = Mock(return_value=42)

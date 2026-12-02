@@ -34,9 +34,9 @@ def save_attachment(desktop, binding, native_key, expected, directory):
     history = desktop.one_class(main, 'ml-list')
 
     def verify():
-        current = desktop.private_main()
+        current = desktop.conversation_window(binding)
         if current != main or current.get_process_id() != pid or desktop.one_class(current, 'ml-list') != history:
-            raise UiError('The verified private conversation changed before saving')
+            raise UiError('The verified conversation changed before saving')
         row = dict(desktop.native_rows(current)).get(native_key)
         result = incoming_attachment(desktop, row) if row is not None else None
         if result is None or result[:2] != (expected['kind'], expected['name']):
@@ -62,7 +62,7 @@ def save_attachment(desktop, binding, native_key, expected, directory):
         except UiError:
             time.sleep(.1)
     else:
-        desktop.dismiss_profile()
+        desktop.focus_conversation(binding, main)
         raise UiError('The selected attachment has no unique Save As action')
     verify()
     native.click(geometry(entry), geometry(main), pid)

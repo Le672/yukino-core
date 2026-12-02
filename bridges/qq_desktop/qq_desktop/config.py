@@ -31,8 +31,9 @@ def validate(raw):
     require(isinstance(raw, dict), 'Configuration must be an object')
     out = dict(raw)
     out.setdefault('backend', 'generic')
-    require(out['backend'] in ('generic', 'qqnt_private'), 'Unknown desktop backend')
-    native = out['backend'] == 'qqnt_private'
+    require(out['backend'] in ('generic', 'qqnt_private', 'qqnt_group'), 'Unknown desktop backend')
+    native = out['backend'] != 'generic'
+    native_group = out['backend'] == 'qqnt_group'
     if native:
         q = dict(out.get('qqnt', {}))
         for key in ('main', 'self_avatar', 'profile'):
@@ -54,7 +55,7 @@ def validate(raw):
         require(isinstance(entry, dict) and entry.get('kind') in ('private', 'group'), 'Invalid conversation binding')
         b = dict(entry); numeric(b['id'])
         if native:
-            require(b['kind'] == 'private', 'QQNT backend supports one private conversation only')
+            require(native_group or b['kind'] == 'private', 'QQNT private backend only accepts a private binding')
             require(set(b) <= {'kind', 'id', 'label', 'verified', 'notices', 'attachments'}, 'QQNT backend does not use generic selectors')
             b.setdefault('verified', False)
             require(type(b['verified']) is bool, 'verified must be boolean')
@@ -65,9 +66,10 @@ def validate(raw):
                         and isinstance(kinds, list) and 1 <= len(kinds) <= 2
                         and all(k in ('image', 'file') for k in kinds) and len(set(kinds)) == len(kinds)
                         and type(media.get('verified', False)) is bool
-                        and type(media.get('receive', False)) is bool, 'QQNT currently supports calibrated private images and files')
+                        and type(media.get('receive', False)) is bool, 'QQNT supports calibrated images and files')
                 b['attachments'] = {**media, 'verified': media.get('verified', False)}
             if 'notices' in b:
+                require(b['kind'] == 'private', 'QQNT group notices are not calibrated')
                 require(isinstance(b['notices'], dict) and set(b['notices']) <= {'verified'}, 'Invalid QQNT notice configuration')
                 require(type(b['notices'].get('verified', False)) is bool, 'Invalid notice verified flag')
             bindings.append(b)
@@ -100,10 +102,12 @@ def validate(raw):
     require(len({(b['kind'], b['id']) for b in bindings}) == len(bindings), 'Duplicate conversation bindings')
     out['bindings'] = bindings
     if native:
-        require(len(bindings) <= 1, 'QQNT backend supports one private conversation only')
+        require(len({b['kind'] for b in bindings}) == len(bindings),
+                'QQNT accepts at most one private binding and one detached group binding')
         if out.get('self_id'):
             numeric(out['self_id'])
-            require(all(b['id'] != out['self_id'] for b in bindings), 'QQNT peer must differ from self')
+            require(all(b['id'] != out['self_id'] for b in bindings if b['kind'] == 'private'),
+                    'QQNT peer must differ from self')
     out.setdefault('heartbeat_seconds',15)
     require(type(out['heartbeat_seconds']) is int and 5<=out['heartbeat_seconds']<=60,'Heartbeat interval must be 5..60 seconds')
     out.setdefault('blocked_labels', ['二维码登录', '安全验证', '账号安全限制'])

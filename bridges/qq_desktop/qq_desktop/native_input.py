@@ -14,6 +14,19 @@ import time
 from .atspi import UiError
 
 
+class XWindowAttributes(c.Structure):
+    _fields_ = [
+        ('x', c.c_int), ('y', c.c_int), ('width', c.c_int), ('height', c.c_int),
+        ('border_width', c.c_int), ('depth', c.c_int), ('visual', c.c_void_p),
+        ('root', c.c_ulong), ('window_class', c.c_int), ('bit_gravity', c.c_int),
+        ('win_gravity', c.c_int), ('backing_store', c.c_int), ('backing_planes', c.c_ulong),
+        ('backing_pixel', c.c_ulong), ('save_under', c.c_int), ('colormap', c.c_ulong),
+        ('map_installed', c.c_int), ('map_state', c.c_int), ('all_event_masks', c.c_long),
+        ('your_event_mask', c.c_long), ('do_not_propagate_mask', c.c_long),
+        ('override_redirect', c.c_int), ('screen', c.c_void_p),
+    ]
+
+
 class X11Clipboard:
     def __init__(self):
         self.x = c.CDLL('libX11.so.6')
@@ -29,6 +42,7 @@ class X11Clipboard:
             'XQueryTree': ([P, U, c.POINTER(U), c.POINTER(U), c.POINTER(c.POINTER(U)), c.POINTER(UI)], I),
             'XGetGeometry': ([P, U, c.POINTER(U), c.POINTER(I), c.POINTER(I),
                               c.POINTER(UI), c.POINTER(UI), c.POINTER(UI), c.POINTER(UI)], I),
+            'XGetWindowAttributes': ([P, U, c.POINTER(XWindowAttributes)], I),
             'XTranslateCoordinates': ([P,U,U,I,I,c.POINTER(I),c.POINTER(I),c.POINTER(U)], I),
             'XQueryPointer': ([P, U, c.POINTER(U), c.POINTER(U), c.POINTER(I),
                                c.POINTER(I), c.POINTER(I), c.POINTER(I), c.POINTER(UI)], I),
@@ -89,7 +103,9 @@ class X11Clipboard:
                 child = c.c_ulong()
                 ok = ok and self.x.XTranslateCoordinates(display,wid,root,0,0,c.byref(x),c.byref(y),c.byref(child))
                 if ok and [x.value, y.value, w.value, h.value] == list(rect) and self._pid(display, wid) == pid:
-                    matches.append(wid)
+                    attributes = XWindowAttributes()
+                    if self.x.XGetWindowAttributes(display, wid, c.byref(attributes)) and attributes.map_state == 2:
+                        matches.append(wid)
                 if level < 4:
                     queue.append((wid,level+1))
         if len(matches) != 1:
@@ -218,7 +234,8 @@ class X11Clipboard:
             if button is None:
                 return
             time.sleep(.08)
-            self._idle_keyboard(display, expected_frame=frame)
+            if self._idle_keyboard(display, expected_frame=frame) != (cx, cy):
+                raise UiError('The native pointer left the verified QQ control')
             try:
                 if not self.xt.XTestFakeButtonEvent(display, button, True, 0):
                     raise UiError('The native mouse click was rejected')

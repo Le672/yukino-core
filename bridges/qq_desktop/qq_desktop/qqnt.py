@@ -82,18 +82,37 @@ class QQNTPrivateDesktop(AtspiDesktop):
         return main
 
     def profile(self):
+        profiles = self.account_profiles()
+        if len(profiles) != 1:
+            raise UiError('Native QQ account profile window is missing or ambiguous')
+        return profiles[0][1:]
+
+    def account_profiles(self, *, visible_only=False):
         root = self.app(); sel = self.config['qqnt']['profile']
         if 'path' in sel:
-            card = self.find(root, sel)
+            cards = [self.find(root, sel)]
         else:
             # QQ reuses a top-level profile window. Do not scan all cached chat
             # windows (or user message bodies) to locate this window.
             cards = [root.get_child_at_index(i) for i in range(min(root.get_child_count(), 100))]
-            cards = [n for n in cards if ('name' not in sel or n.get_name() == sel['name']) and
+            cards = [n for n in cards if n is not None and ('name' not in sel or n.get_name() == sel['name']) and
                      ('role' not in sel or n.get_role_name() == sel['role'])]
-            if len(cards) != 1:
-                raise UiError('Native QQ profile window is missing or ambiguous')
-            card = cards[0]
+        profiles = []
+        for card in cards:
+            if visible_only and not self.window_showing(card):
+                continue
+            try:
+                number, profile = self._account_profile(card)
+            except (UiError, ValueError):
+                continue
+            profiles.append((card, number, profile))
+        return profiles
+
+    def window_showing(self, node):
+        state = node.get_state_set()
+        return state and state.contains(self.api.StateType.SHOWING) and state.contains(self.api.StateType.VISIBLE)
+
+    def _account_profile(self, card):
         cached = getattr(self, '_profile_cache', None)
         if cached and cached[0] == card:
             profile, field = cached[1:]
@@ -146,6 +165,16 @@ class QQNTPrivateDesktop(AtspiDesktop):
         # editor only focuses it; it neither changes a draft nor sends anything.
         editor = self.one_class(self.main(), 'ExEditor-qq-msg-editor', 'section')
         self.open_control(editor)
+
+    def conversation_window(self, binding):
+        return self.private_main()
+
+    def click_in_conversation(self, binding, window, node):
+        self.open_control(node)
+
+    def focus_conversation(self, binding, window):
+        editor = self.one_class(window, 'ExEditor-qq-msg-editor', 'section')
+        self.click_in_conversation(binding, window, editor)
 
     def close_verified_profile(self, expected):
         value, _ = self.profile()
@@ -221,8 +250,12 @@ class QQNTPrivateDesktop(AtspiDesktop):
 
     def ready(self):
         # Status/diagnostics are read-only. A real operation establishes proof.
+        peer = next((b for b in self.config['bindings'] if b['kind'] == 'private'), None)
+        if not self.config['enabled'] or peer is None:
+            return False
         try:
-            return self.available() and time.monotonic() - self.proof_at < 30 and self.profile()[0] == self.config['bindings'][0]['id']
+            return (time.monotonic() - self.proof_at < 30 and bool(self.private_main())
+                    and self.profile()[0] == peer['id'])
         except Exception:
             return False
 
@@ -406,9 +439,9 @@ class QQNTPrivateDesktop(AtspiDesktop):
     def send_attachment(self, binding, record):
         attachments = binding.get('attachments', {})
         if record['kind'] not in ('image', 'file') or not attachments.get('verified') or record['kind'] not in attachments['kinds']:
-            raise UiError('The QQNT private attachment flow has not been calibrated')
-        from .native_media import send_private_attachment
-        return send_private_attachment(self, binding, record)
+            raise UiError('The QQNT attachment flow has not been calibrated')
+        from .native_media import send_native_attachment
+        return send_native_attachment(self, binding, record)
 
     def save_attachment(self, binding, native_key, attachment, output):
         from .native_receive import save_attachment

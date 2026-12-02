@@ -1,4 +1,4 @@
-"""QQNT private attachment sending through standard chooser and confirmation controls."""
+"""QQNT attachment sending through standard chooser and confirmation controls."""
 import hashlib
 import time
 
@@ -21,7 +21,7 @@ def matches_outgoing_attachment(desktop, row, record):
     return len(names) == 1 and desktop.static_text(names[0]) == record['name']
 
 
-def send_private_attachment(desktop, binding, record):
+def send_native_attachment(desktop, binding, record):
     main = desktop.select(binding)
     pid = main.get_process_id()
     history = desktop.one_class(main, 'ml-list')
@@ -30,15 +30,15 @@ def send_private_attachment(desktop, binding, record):
         raise UiError('An existing draft is present; it was not overwritten')
     before = {key for key, _ in desktop.native_rows(main)}
     if len(before) < 2:
-        raise UiError('The private history needs two visible rows to confirm its identity')
+        raise UiError('The history needs two visible rows to confirm its identity')
 
     def verify():
-        current = desktop.private_main()
+        current = desktop.conversation_window(binding)
         if (current != main or current.get_process_id() != pid
                 or desktop.one_class(current, 'ml-list') != history
                 or desktop.one_class(current, 'ExEditor-qq-msg-editor', 'section') != editor
                 or len(before & {key for key, _ in desktop.native_rows(current)}) < 2):
-            raise UiError('The verified private conversation changed')
+            raise UiError('The verified conversation changed')
 
     toolbar = desktop.one_class(main, 'chat-func-bar')
     purpose = 'image' if record['kind'] == 'image' else 'folder'
@@ -48,7 +48,7 @@ def send_private_attachment(desktop, binding, record):
         raise UiError('The native attachment picker was not uniquely identified')
     native = desktop._input or X11Clipboard()
     modal = NativeFileDialog(native, pid, ('Open Files', 'Open File'))
-    desktop.open_control(buttons[0])
+    desktop.click_in_conversation(binding, main, buttons[0])
     modal.wait()
     try:
         modal.stage_path(record['path'])
@@ -88,7 +88,8 @@ def send_private_attachment(desktop, binding, record):
             time.sleep(.1)
         else:
             raise UiError('The selected image did not become the only item in the QQ draft')
-        desktop.select(binding)
+        if desktop.select(binding) != main:
+            raise UiError('The verified conversation changed before sending the image')
         if not image_draft_ready():
             raise UiError('The staged image draft changed before sending')
         send = desktop.one_class(main, 'send-msg', 'push button')

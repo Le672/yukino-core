@@ -198,17 +198,25 @@ class Bridge:
 
     async def capabilities(self):
         status=await self.status();online=status['online']
-        native=self.config.get('backend')=='qqnt_private'
+        backend=self.config.get('backend','generic')
+        native=backend in ('qqnt_private','qqnt_group')
         flows=[b for b in self.config['bindings'] if b['verified'] and b.get('attachments',{}).get('verified')]
         receive_ready = online and (not native or any(b['attachments'].get('receive') for b in flows))
-        return {'experimental':True,'version':__version__,'backend':self.config.get('backend','generic'),'status':status,
+        group_ready=online and any(b['kind']=='group' and b['verified'] for b in self.config['bindings'])
+        if group_ready and backend=='qqnt_group':
+            async with self.lock:group_ready=await self.ui('group_ready')
+        unsupported=['record','forward','recall','poke_send','group_admin']
+        if native:unsupported.append('video')
+        if backend=='qqnt_private':unsupported.append('group')
+        return {'experimental':True,'version':__version__,'backend':backend,'status':status,
             'text':{'implemented':True,'ready':online},
+            'group':{'implemented':backend!='qqnt_private','ready':group_ready},
             'image':{'implemented':True,'ready':online and any('image' in b['attachments']['kinds'] for b in flows)},
             'file':{'implemented':True,'ready':online and any('file' in b['attachments']['kinds'] for b in flows)},
             'video':{'implemented':not native,'ready':online and any('video' in b['attachments']['kinds'] for b in flows),'formats':['mp4'],'max_bytes':8*1024*1024},
             'poke_receive':{'implemented':True,'ready':online and any(b['verified'] and b.get('notices',{}).get('verified') for b in self.config['bindings'])},
             'receive_media':{'implemented':True,'ready':receive_ready,'requires':'calibrated peer and QQ native attachment controls'},
-            'unsupported':['record','forward','recall','poke_send','group_admin']+(['group','video'] if native else []),
+            'unsupported':unsupported,
             'real_qq_roundtrip_verified':False,'uptime_seconds':int(time.time()-self.started),'metrics':dict(self.metrics)}
 
     async def diagnostics(self):
