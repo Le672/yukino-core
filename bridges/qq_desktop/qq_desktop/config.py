@@ -55,9 +55,15 @@ def validate(raw):
         b = dict(entry); numeric(b['id'])
         if native:
             require(b['kind'] == 'private', 'QQNT backend supports one private conversation only')
-            require(set(b) <= {'kind', 'id', 'label', 'verified', 'notices'}, 'QQNT backend does not use generic selectors or attachments')
+            require(set(b) <= {'kind', 'id', 'label', 'verified', 'notices', 'attachments'}, 'QQNT backend does not use generic selectors')
             b.setdefault('verified', False)
             require(type(b['verified']) is bool, 'verified must be boolean')
+            if 'attachments' in b:
+                media = b['attachments']
+                require(isinstance(media, dict) and set(media) <= {'verified', 'kinds'}
+                        and media.get('kinds') == ['image']
+                        and type(media.get('verified', False)) is bool, 'QQNT currently supports only calibrated private images')
+                b['attachments'] = {**media, 'verified': media.get('verified', False)}
             if 'notices' in b:
                 require(isinstance(b['notices'], dict) and set(b['notices']) <= {'verified'}, 'Invalid QQNT notice configuration')
                 require(type(b['notices'].get('verified', False)) is bool, 'Invalid notice verified flag')

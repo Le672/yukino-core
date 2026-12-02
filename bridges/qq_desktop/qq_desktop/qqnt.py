@@ -106,7 +106,7 @@ class QQNTPrivateDesktop(AtspiDesktop):
         if field.get_child_count() != 2:
             raise UiError('The native QQ number field structure changed')
         label, number = (field.get_child_at_index(i) for i in (0, 1))
-        if any(n.get_role_name() != 'static' for n in (label, number)) or self.text(label) != 'QQ ':
+        if any(n is None or n.get_role_name() != 'static' for n in (label, number)) or self.text(label) != 'QQ ':
             raise UiError('QQ identity must use the genuine labelled numeric profile field')
         return numeric(self.text(number).strip()), profile
 
@@ -394,7 +394,11 @@ class QQNTPrivateDesktop(AtspiDesktop):
         raise UiUncertain('No unique outgoing native QQ row appeared; it was not resent')
 
     def send_attachment(self, binding, record):
-        raise UiError('QQNT private backend does not implement attachments')
+        attachments = binding.get('attachments', {})
+        if record['kind'] != 'image' or not attachments.get('verified') or 'image' not in attachments['kinds']:
+            raise UiError('The QQNT private image flow has not been calibrated')
+        from .native_media import send_private_image
+        return send_private_image(self, binding, record)
 
     def probe(self, config, binding=None):
         original = self.config

@@ -193,12 +193,12 @@ class Bridge:
         flows=[b for b in self.config['bindings'] if b['verified'] and b.get('attachments',{}).get('verified')]
         return {'experimental':True,'version':__version__,'backend':self.config.get('backend','generic'),'status':status,
             'text':{'implemented':True,'ready':online},
-            'image':{'implemented':not native,'ready':online and any('image' in b['attachments']['kinds'] for b in flows)},
+            'image':{'implemented':True,'ready':online and any('image' in b['attachments']['kinds'] for b in flows)},
             'file':{'implemented':not native,'ready':online and any('file' in b['attachments']['kinds'] for b in flows)},
             'video':{'implemented':not native,'ready':online and any('video' in b['attachments']['kinds'] for b in flows),'formats':['mp4'],'max_bytes':8*1024*1024},
             'poke_receive':{'implemented':True,'ready':online and any(b['verified'] and b.get('notices',{}).get('verified') for b in self.config['bindings'])},
             'receive_media':{'implemented':not native,'requires':'genuine row fields and downloaded file under media/inbox'},
-            'unsupported':['record','forward','recall','poke_send','group_admin']+(['group','image','file','video'] if native else []),
+            'unsupported':['record','forward','recall','poke_send','group_admin']+(['group','file','video','receive_media'] if native else []),
             'real_qq_roundtrip_verified':False,'uptime_seconds':int(time.time()-self.started),'metrics':dict(self.metrics)}
 
     async def diagnostics(self):
