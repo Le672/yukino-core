@@ -325,6 +325,16 @@ class QQNTPrivateDesktop(AtspiDesktop):
                 continue
             if len(containers) != 1:
                 raise UiError('Ambiguous native QQ message container')
+            media = binding.get('attachments', {})
+            if media.get('verified') and media.get('receive'):
+                from .native_receive import incoming_attachment
+                attachment = incoming_attachment(self, row)
+                if attachment and attachment[0] in media['kinds']:
+                    kind, name, _ = attachment
+                    result.append({'key': hashlib.sha256(('qqnt-message:' + key).encode()).hexdigest(),
+                                   'user_id': binding['id'], 'text': '',
+                                   'attachment': {'kind': kind, 'name': name, 'native_key': key}})
+                    continue
             body = [n for n, _ in nodes if {'message-content', 'mix-message__inner'} <= classes(n)]
             if not body:
                 continue  # Media, cards and other unimplemented native row kinds.
@@ -399,6 +409,10 @@ class QQNTPrivateDesktop(AtspiDesktop):
             raise UiError('The QQNT private attachment flow has not been calibrated')
         from .native_media import send_private_attachment
         return send_private_attachment(self, binding, record)
+
+    def save_attachment(self, binding, native_key, attachment, output):
+        from .native_receive import save_attachment
+        return save_attachment(self, binding, native_key, attachment, output)
 
     def probe(self, config, binding=None):
         original = self.config

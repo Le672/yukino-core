@@ -34,15 +34,8 @@ class NativeFileDialog:
         for _ in range(8):
             if focus.value <= 1:
                 break
-            name = ctypes.c_void_p()
-            try:
-                named = self.x.XFetchName(display, focus.value, ctypes.byref(name))
-                if (named and name.value and self.input._pid(display, focus.value) == self.pid
-                        and ctypes.string_at(name).decode(errors='replace') in self.titles):
-                    return focus.value
-            finally:
-                if name.value:
-                    self.x.XFree(name)
+            if self.input._pid(display, focus.value) == self.pid and self._title(display, focus.value) in self.titles:
+                return focus.value
             root, parent, count = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_uint()
             children = ctypes.POINTER(ctypes.c_ulong)()
             found = self.x.XQueryTree(display, focus.value, ctypes.byref(root), ctypes.byref(parent),
@@ -53,6 +46,33 @@ class NativeFileDialog:
                 break
             focus = parent
         return None
+
+    def _title(self, display, window):
+        # GTK file-selection dialogs may expose only the EWMH UTF-8
+        # name when the title cannot be converted to legacy Latin-1.
+        atom = self.x.XInternAtom(display, b'_NET_WM_NAME', True)
+        data = ctypes.c_void_p()
+        if atom:
+            kind, size, rest = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong()
+            format_bits = ctypes.c_int()
+            try:
+                status = self.x.XGetWindowProperty(
+                    display, window, atom, 0, 64, False, 0, ctypes.byref(kind), ctypes.byref(format_bits),
+                    ctypes.byref(size), ctypes.byref(rest), ctypes.byref(data),
+                )
+                if status == 0 and data.value and format_bits.value == 8 and not rest.value:
+                    return ctypes.string_at(data, size.value).decode('utf-8', errors='replace')
+            finally:
+                if data.value:
+                    self.x.XFree(data)
+        data = ctypes.c_void_p()
+        try:
+            if self.x.XFetchName(display, window, ctypes.byref(data)) and data.value:
+                return ctypes.string_at(data).decode(errors='replace')
+            return ''
+        finally:
+            if data.value:
+                self.x.XFree(data)
 
     def wait(self, seconds=3):
         deadline = time.monotonic() + seconds
@@ -126,6 +146,7 @@ class NativeFileDialog:
         if not isinstance(path, str) or not Path(path).is_absolute() or any(ch in path for ch in '\r\n\0'):
             raise UiError('Expected an absolute, single-line file path')
         self._shortcut(ord('l'), ctrl=True)
+        self._shortcut(ord('a'), ctrl=True)
         owner = self.input._clipboard_owner(path)
         try:
             old = self._selection_owner()

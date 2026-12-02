@@ -61,10 +61,11 @@ def validate(raw):
             if 'attachments' in b:
                 media = b['attachments']
                 kinds = media.get('kinds') if isinstance(media, dict) else None
-                require(isinstance(media, dict) and set(media) <= {'verified', 'kinds'}
+                require(isinstance(media, dict) and set(media) <= {'verified', 'kinds', 'receive'}
                         and isinstance(kinds, list) and 1 <= len(kinds) <= 2
                         and all(k in ('image', 'file') for k in kinds) and len(set(kinds)) == len(kinds)
-                        and type(media.get('verified', False)) is bool, 'QQNT currently supports calibrated private images and files')
+                        and type(media.get('verified', False)) is bool
+                        and type(media.get('receive', False)) is bool, 'QQNT currently supports calibrated private images and files')
                 b['attachments'] = {**media, 'verified': media.get('verified', False)}
             if 'notices' in b:
                 require(isinstance(b['notices'], dict) and set(b['notices']) <= {'verified'}, 'Invalid QQNT notice configuration')

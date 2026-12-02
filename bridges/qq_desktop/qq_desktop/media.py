@@ -7,6 +7,8 @@ import re
 
 LIMIT=8*1024*1024
 QUOTA=256*1024*1024
+# Leave room for Base64 and the OneBot envelope on a 2 MiB relay.
+INLINE_LIMIT=1_500_000
 TYPES={'.png':'image/png','.jpg':'image/jpeg','.gif':'image/gif','.webp':'image/webp',
        '.pdf':'application/pdf','.zip':'application/zip','.txt':'text/plain','.md':'text/plain','.cbz':'application/zip',
        '.mp4':'video/mp4'}
@@ -93,6 +95,21 @@ class MediaStore:
         if not 0<len(raw)<=LIMIT or hashlib.sha256(raw).hexdigest()!=key.split('/')[0]:raise ValueError('Media integrity check failed')
         return self.ingest(raw,'file',path.name)
 
+    def portable_reference(self, record):
+        return 'uimedia_' + record['sha256'] + Path(record['name']).suffix.lower()
+
+    def portable(self, reference):
+        match = re.fullmatch(r'uimedia_([0-9a-f]{64})(\.[a-z0-9]{1,6})', reference) if isinstance(reference, str) else None
+        if not match or match[2] not in TYPES:
+            raise ValueError('Invalid portable media handle')
+        folder = self.root / 'outbox' / match[1]
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError('Unknown portable media handle')
+        matches = sorted(p for p in folder.iterdir() if p.suffix.lower() == match[2] and p.is_file() and not p.is_symlink())
+        if not matches:
+            raise ValueError('Unknown portable media handle')
+        return self.get(match[1] + '/' + matches[0].name)
+
     def prepare(self,reference,kind='image',name=None):
         if not isinstance(reference,str):raise ValueError('Expected a media handle or base64:// content')
         if reference.startswith('base64://'):
@@ -104,7 +121,7 @@ class MediaStore:
         # Validate again for the requested kind; a ZIP handle cannot become a video.
         return self.ingest(Path(record['path']).read_bytes(),kind,record['name'])
 
-    def observed(self,path,kind):
+    def observed(self,path,kind, name=None, *, canonical_image=False):
         """Only a genuinely observed download path under the explicit inbox."""
         if not isinstance(path,str):raise ValueError('Invalid observed media path')
         p=Path(path)
@@ -112,4 +129,18 @@ class MediaStore:
         if not p.is_absolute() or not p.resolve().is_relative_to(inbox.resolve()) or any(q.is_symlink() for q in (p,*p.parents)):
             raise ValueError('Observed attachment is outside the configured inbox')
         if not p.is_file() or p.stat().st_nlink!=1 or not 0<p.stat().st_size<=LIMIT:raise ValueError('Attachment is missing or exceeds 8 MiB')
-        return self.ingest(p.read_bytes(),kind,p.name)
+        return self.ingest(p.read_bytes(),kind,None if canonical_image and kind == 'image' else (name or p.name))
+
+    def retrieve(self, handle, *, image=False):
+        portable = isinstance(handle, str) and handle.startswith('uimedia_')
+        record = self.portable(handle) if portable else self.get(handle)
+        inline = portable and record['size'] <= INLINE_LIMIT
+        raw = Path(record['path']).read_bytes() if image or inline else None
+        if image:
+            image_extension(raw)
+        result = {'file':record['path'], 'size':record['size'], 'filename':record['name'],
+                  'media_id':record['id'], 'download_endpoint':'/console/api/media/'+record['id'],
+                  'requires_bearer_auth':True}
+        if inline:
+            result['base64'] = base64.b64encode(raw).decode('ascii')
+        return result

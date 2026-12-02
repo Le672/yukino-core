@@ -1,4 +1,5 @@
 import asyncio
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -9,7 +10,7 @@ import uuid
 
 from .atspi import UiError, UiUncertain
 from . import __version__
-from .media import MediaStore,image_extension
+from .media import MediaStore
 from .config import numeric
 
 
@@ -169,10 +170,18 @@ class Bridge:
                 if attachment:
                     attachment_state={'kind':attachment['kind'],'name':attachment['name'],'download_available':False}
                     try:
-                        record=await asyncio.to_thread(self.media.observed,attachment.get('path'),attachment['kind'])
-                        segments.append({'type':attachment['kind'],'data':{'file':record['id'],'name':record['name'],'size':record['size'],'ui_local_media':True}})
+                        if attachment.get('native_key'):
+                            with tempfile.TemporaryDirectory(prefix='receive-', dir=self.media.root/'inbox') as output:
+                                path = await self.ui('save_attachment', binding, attachment['native_key'], attachment, output)
+                                record = await asyncio.to_thread(
+                                    self.media.observed, path, attachment['kind'], attachment['name'], canonical_image=True)
+                            file_reference = self.media.portable_reference(record)
+                        else:
+                            record = await asyncio.to_thread(self.media.observed,attachment.get('path'),attachment['kind'])
+                            file_reference = record['id']
+                        segments.append({'type':attachment['kind'],'data':{'file':file_reference,'name':record['name'],'size':record['size'],'file_size':record['size'],'ui_local_media':True}})
                         attachment_state.update(download_available=True,media_id=record['id'])
-                    except (ValueError,OSError):
+                    except (ValueError,OSError,UiError):
                         label={'image':'图片','file':'文件','video':'视频'}.get(attachment['kind'],'附件')
                         segments.append({'type':'text','data':{'text':'['+label+'：'+attachment['name']+'，未读取到已下载文件]'}})
                 e={'time':int(time.time()),'self_id':int(self.config['self_id']),'post_type':'message',
@@ -191,14 +200,15 @@ class Bridge:
         status=await self.status();online=status['online']
         native=self.config.get('backend')=='qqnt_private'
         flows=[b for b in self.config['bindings'] if b['verified'] and b.get('attachments',{}).get('verified')]
+        receive_ready = online and (not native or any(b['attachments'].get('receive') for b in flows))
         return {'experimental':True,'version':__version__,'backend':self.config.get('backend','generic'),'status':status,
             'text':{'implemented':True,'ready':online},
             'image':{'implemented':True,'ready':online and any('image' in b['attachments']['kinds'] for b in flows)},
             'file':{'implemented':True,'ready':online and any('file' in b['attachments']['kinds'] for b in flows)},
             'video':{'implemented':not native,'ready':online and any('video' in b['attachments']['kinds'] for b in flows),'formats':['mp4'],'max_bytes':8*1024*1024},
             'poke_receive':{'implemented':True,'ready':online and any(b['verified'] and b.get('notices',{}).get('verified') for b in self.config['bindings'])},
-            'receive_media':{'implemented':not native,'requires':'genuine row fields and downloaded file under media/inbox'},
-            'unsupported':['record','forward','recall','poke_send','group_admin']+(['group','video','receive_media'] if native else []),
+            'receive_media':{'implemented':True,'ready':receive_ready,'requires':'calibrated peer and QQ native attachment controls'},
+            'unsupported':['record','forward','recall','poke_send','group_admin']+(['group','video'] if native else []),
             'real_qq_roundtrip_verified':False,'uptime_seconds':int(time.time()-self.started),'metrics':dict(self.metrics)}
 
     async def diagnostics(self):
@@ -224,11 +234,11 @@ class Bridge:
         if name=='get_desktop_diagnostics':return await self.diagnostics()
         if name=='can_send_image':return {'yes':(await self.capabilities())['image']['ready']}
         if name=='can_send_record':return {'yes':False}
-        if name=='get_image':
-            record=await asyncio.to_thread(self.media.get,params.get('file'))
-            image_extension(Path(record['path']).read_bytes())
-            return {'file':record['path'],'size':record['size'],'filename':record['name'],
-                    'media_id':record['id'],'download_endpoint':'/console/api/media/'+record['id'],'requires_bearer_auth':True}
+        if name in ('get_image', 'get_file'):
+            handle = params.get('file') or params.get('file_id')
+            if name == 'get_file' and (not isinstance(handle, str) or not handle.startswith('uimedia_')):
+                raise ValueError('Expected a portable received file handle')
+            return await asyncio.to_thread(self.media.retrieve, handle, image=name=='get_image')
         if name in ('upload_private_file','upload_group_file'):
             if not set(params)<={'file','name','user_id','group_id','idempotency_key'}:raise NotImplementedError('File folders and extra upload options are not supported')
             kind='private' if name=='upload_private_file' else 'group'

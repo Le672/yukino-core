@@ -102,6 +102,40 @@ class MediaBridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.bridge.poll();self.driver.rows=[{'key':'missing','user_id':'10002','text':'','attachment':{'kind':'image','name':'not-downloaded.png'}}]
         event=(await self.bridge.poll())[0];self.assertFalse(event['ui_attachment']['download_available'])
         self.assertEqual(event['message'][0]['type'],'text')
+
+    async def test_portable_private_image_reference_returns_actual_bytes(self):
+        path = self.bridge.media.root/'inbox'/'测试图.png'
+        path.write_bytes(PNG)
+        record = self.bridge.media.observed(str(path), 'image', canonical_image=True)
+        token = self.bridge.media.portable_reference(record)
+        self.assertRegex(token, r'^uimedia_[a-f0-9]{64}\.png$')
+        result = self.bridge.media.retrieve(token, image=True)
+        self.assertEqual(base64.b64decode(result['base64']), PNG)
+        self.assertEqual(result['size'], len(PNG))
+
+    async def test_native_receive_saves_only_new_remote_attachments_and_serves_their_bytes(self):
+        def save(binding, native_key, attachment, folder):
+            self.assertEqual(native_key, 'new-picture')
+            self.assertEqual(binding['id'], '10002')
+            path = Path(folder)/'verified-qq-save'
+            path.write_bytes(PNG)
+            return str(path)
+
+        self.driver.save_attachment = save
+        self.driver.rows = [{'key':'old','user_id':'10002','text':'',
+                             'attachment':{'kind':'image','name':'old','native_key':'old-picture'}}]
+        await self.bridge.poll()
+        self.driver.rows.extend([
+            {'key':'mine','user_id':'10001','text':'',
+             'attachment':{'kind':'image','name':'mine','native_key':'own-picture'}},
+            {'key':'new','user_id':'10002','text':'',
+             'attachment':{'kind':'image','name':'new','native_key':'new-picture'}},
+        ])
+        event, = await self.bridge.poll()
+        self.assertEqual(event['user_id'], 10002)
+        token = event['message'][0]['data']['file']
+        self.assertEqual(base64.b64decode((await self.bridge.action('get_image', {'file':token}))['base64']), PNG)
+        self.assertEqual(await self.bridge.poll(), [])
     async def test_video_send_is_calibrated_idempotent_and_uncertain_is_not_retried(self):
         r=self.bridge.media.ingest(MP4,'video','small.mp4');segment=[{'type':'video','data':{'file':r['id']}}]
         self.assertTrue((await self.bridge.capabilities())['video']['ready'])
