@@ -1,4 +1,4 @@
-"""QQNT private image sending through its standard chooser and composer."""
+"""QQNT private attachment sending through standard chooser and confirmation controls."""
 import hashlib
 import time
 
@@ -8,7 +8,20 @@ from .native_input import X11Clipboard
 from .qqnt import classes
 
 
-def send_private_image(desktop, binding, record):
+def matches_outgoing_attachment(desktop, row, record):
+    nodes = [node for node, _ in desktop.walk(row)]
+    if not any('message-container--self' in classes(n) for n in nodes):
+        return False
+    if record['kind'] == 'image':
+        return any(n.get_role_name() == 'image' and 'pic-element' in classes(n) for n in nodes)
+    files = [node for node in nodes if 'file-message' in classes(node)]
+    if len(files) != 1:
+        return False
+    names = [node for node, _ in desktop.walk(files[0]) if 'file-name' in classes(node)]
+    return len(names) == 1 and desktop.static_text(names[0]) == record['name']
+
+
+def send_private_attachment(desktop, binding, record):
     main = desktop.select(binding)
     pid = main.get_process_id()
     history = desktop.one_class(main, 'ml-list')
@@ -28,10 +41,11 @@ def send_private_image(desktop, binding, record):
             raise UiError('The verified private conversation changed')
 
     toolbar = desktop.one_class(main, 'chat-func-bar')
+    purpose = 'image' if record['kind'] == 'image' else 'folder'
     buttons = [node for node, _ in desktop.walk(toolbar) if
-               (node.get_attributes() or {}).get('id') == 'id-func-bar-image']
+               (node.get_attributes() or {}).get('id') == 'id-func-bar-' + purpose]
     if len(buttons) != 1:
-        raise UiError('The native image picker was not uniquely identified')
+        raise UiError('The native attachment picker was not uniquely identified')
     native = desktop._input or X11Clipboard()
     modal = NativeFileDialog(native, pid, ('Open Files', 'Open File'))
     desktop.open_control(buttons[0])
@@ -43,7 +57,7 @@ def send_private_image(desktop, binding, record):
         while modal.focused() and time.monotonic() < deadline:
             time.sleep(.05)
         if modal.focused():
-            raise UiError('The image picker did not accept the selected file')
+            raise UiError('The attachment picker did not accept the selected file')
     finally:
         if modal.focused():
             modal.cancel()
@@ -54,33 +68,51 @@ def send_private_image(desktop, binding, record):
         inline = [n for n, _ in desktop.walk(editor) if 'editor-el--inline-block' in classes(n)]
         return len(inline) == 1 and marker in ('\u200b', '\u200c', '\ufeff', '\ufffc')
 
-    for _ in range(30):
-        if image_draft_ready():
-            break
-        time.sleep(.1)
+    def confirmation():
+        verify()
+        modal = desktop.one_class(main, 'send-file-msg')
+        if 'q-dialog-main' not in classes(modal):
+            raise UiError('The file confirmation dialog is not a genuine QQ modal')
+        name = desktop.static_text(desktop.one_class(modal, 'file-name'))
+        if name != record['name']:
+            raise UiError('The file confirmation name does not match the selected file')
+        button = desktop.find(modal, {'role': 'push button', 'name': '发送(1)'})
+        if 'q-button--primary' not in classes(button):
+            raise UiError('The file confirmation button could not be verified')
+        return button
+
+    if record['kind'] == 'image':
+        for _ in range(30):
+            if image_draft_ready():
+                break
+            time.sleep(.1)
+        else:
+            raise UiError('The selected image did not become the only item in the QQ draft')
+        desktop.select(binding)
+        if not image_draft_ready():
+            raise UiError('The staged image draft changed before sending')
+        send = desktop.one_class(main, 'send-msg', 'push button')
     else:
-        raise UiError('The selected image did not become the only item in the QQ draft')
-    # Reverify both QQ numbers immediately before sending the staged object.
-    desktop.select(binding)
-    if not image_draft_ready():
-        raise UiError('The staged image draft changed before sending')
+        for _ in range(30):
+            try:
+                send = confirmation()
+            except UiError:
+                time.sleep(.1)
+            else:
+                break
+        else:
+            raise UiError('The matching one-file QQ confirmation did not appear')
     try:
-        desktop.activate(desktop.one_class(main, 'send-msg', 'push button'))
+        desktop.activate(send)
         for _ in range(40):
             verify()
-            matches = []
-            for key, row in desktop.native_rows(main):
-                if key in before:
-                    continue
-                nodes = [node for node, _ in desktop.walk(row)]
-                if (any('message-container--self' in classes(n) for n in nodes)
-                        and any(n.get_role_name() == 'image' and 'pic-element' in classes(n) for n in nodes)):
-                    matches.append(key)
+            matches = [key for key, row in desktop.native_rows(main)
+                       if key not in before and matches_outgoing_attachment(desktop, row, record)]
             if len(matches) == 1:
                 return hashlib.sha256(('qqnt-message:' + matches[0]).encode()).hexdigest()
             if len(matches) > 1:
                 break
             time.sleep(.1)
     except Exception:
-        raise UiUncertain('Image delivery could not be confirmed; no automatic resend') from None
-    raise UiUncertain('A unique outgoing QQ image did not appear; no automatic resend')
+        raise UiUncertain('Attachment delivery could not be confirmed; no automatic resend') from None
+    raise UiUncertain('A unique outgoing QQ attachment did not appear; no automatic resend')

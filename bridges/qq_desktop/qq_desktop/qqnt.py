@@ -395,10 +395,10 @@ class QQNTPrivateDesktop(AtspiDesktop):
 
     def send_attachment(self, binding, record):
         attachments = binding.get('attachments', {})
-        if record['kind'] != 'image' or not attachments.get('verified') or 'image' not in attachments['kinds']:
-            raise UiError('The QQNT private image flow has not been calibrated')
-        from .native_media import send_private_image
-        return send_private_image(self, binding, record)
+        if record['kind'] not in ('image', 'file') or not attachments.get('verified') or record['kind'] not in attachments['kinds']:
+            raise UiError('The QQNT private attachment flow has not been calibrated')
+        from .native_media import send_private_attachment
+        return send_private_attachment(self, binding, record)
 
     def probe(self, config, binding=None):
         original = self.config
