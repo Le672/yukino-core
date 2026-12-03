@@ -147,7 +147,8 @@ class NativeFileDialog:
             raise UiError('Expected an absolute, single-line file path')
         self._shortcut(ord('l'), ctrl=True)
         self._shortcut(ord('a'), ctrl=True)
-        owner = self.input._clipboard_owner(path)
+        # GTK startup can stall while the native picker first takes focus.
+        owner = self.input._clipboard_owner(path, startup_timeout=10)
         try:
             old = self._selection_owner()
             if not old:

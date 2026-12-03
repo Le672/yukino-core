@@ -213,12 +213,12 @@ class X11Clipboard:
         except subprocess.TimeoutExpired:
             owner.kill(); owner.wait(timeout=2)
 
-    def _clipboard_owner(self, text):
+    def _clipboard_owner(self, text, *, startup_timeout=3):
         owner = subprocess.Popen([sys.executable, str(Path(__file__).with_name('clipboard_owner.py'))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             owner.stdin.write(text.encode('utf-8')); owner.stdin.close()
-            readable, _, _ = select.select([owner.stdout], [], [], 3)
+            readable, _, _ = select.select([owner.stdout], [], [], startup_timeout)
             if not readable or owner.stdout.readline() != b'READY\n':
                 raise UiError('The isolated clipboard helper did not become ready')
             return owner
