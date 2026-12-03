@@ -1,4 +1,4 @@
-"""Guarded OneBot operations for one detached native QQ group window."""
+"""Guarded OneBot operations for detached native QQ group windows."""
 import hashlib
 import time
 
@@ -16,14 +16,14 @@ def message_key(key):
 class QQNTGroupDesktop(QQNTPrivateDesktop):
     def __init__(self, config):
         super().__init__(config)
-        self.group_proof = None
-        self.group_baseline = None
+        self.group_proofs = {}
+        self.group_baselines = {}
 
-    def group_window(self):
+    def group_windows(self):
         app = self.app()
         home = self.main()
         windows = []
-        for index in range(min(app.get_child_count(), 30)):
+        for index in range(min(app.get_child_count(), 100)):
             window = app.get_child_at_index(index)
             if (window is None or window == home or window.get_role_name() != 'frame'
                     or window.get_process_id() != home.get_process_id() or not self.window_showing(window)):
@@ -34,9 +34,13 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
             ids = {(node.get_attributes() or {}).get('id') for node, _ in self.walk(headers[0])}
             if {'id-func-bar-group_application', 'id-func-bar-more'} <= ids:
                 windows.append(window)
-        if len(windows) != 1:
-            raise UiError('Expected exactly one visible detached QQ group conversation')
-        return windows[0]
+        return windows
+
+    def group_window(self, binding):
+        proof = self.group_proofs.get(binding['id'])
+        if proof and proof[0] is self.config and proof[1] in self.group_windows():
+            return proof[1]
+        raise UiError('The verified detached group window is not available')
 
     def geometry(self, node):
         component = node.get_component_iface()
@@ -52,14 +56,19 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
 
     def conversation_window(self, binding):
         if binding['kind'] == 'group':
-            return self.group_window()
+            return self.group_window(binding)
         return super().conversation_window(binding)
 
     def click_in_conversation(self, binding, window, node):
         if binding['kind'] == 'private':
             super().click_in_conversation(binding, window, node)
             return
-        if window != self.group_window():
+        if window != self.group_window(binding):
+            raise UiError('The detached group window changed before the click')
+        self.click_group_window(window, node)
+
+    def click_group_window(self, window, node):
+        if window not in self.group_windows():
             raise UiError('The detached group window changed before the click')
         driver, rect = self.native_input(), self.geometry(node)
         frame, pid = self.geometry(window), window.get_process_id()
@@ -74,7 +83,7 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
             if width < 40 or height < 20:
                 raise
             for target in ((x + 12, y + height // 2), (x + width - 12, y + height // 2)):
-                if window != self.group_window() or self.geometry(node) != rect:
+                if window not in self.group_windows() or self.geometry(node) != rect:
                     raise UiError('The detached group or editor changed before focusing')
                 try:
                     driver.click((*target, 1, 1), frame, pid)
@@ -97,11 +106,7 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
         except ValueError as error:
             raise UiError('The native group number is invalid') from error
 
-    def verify_group(self, binding):
-        self.group_proof = None
-        if binding['kind'] != 'group':
-            raise UiError('The native group worker requires a group binding')
-        window = self.group_window()
+    def read_group_number(self, window):
         header = self.one_class(window, 'chat-header')
         toggles = [node for node, _ in self.walk(header) if
                    (node.get_attributes() or {}).get('id') == 'id-func-bar-more']
@@ -110,23 +115,39 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
 
         number = self.group_number(window)
         if number is None:
-            self.click_in_conversation(binding, window, toggles[0])
+            self.click_group_window(window, toggles[0])
             for _ in range(20):
                 number = self.group_number(window)
                 if number is not None:
                     break
                 time.sleep(.05)
         if number is not None:
-            self.click_in_conversation(binding, window, toggles[0])
+            self.click_group_window(window, toggles[0])
             for _ in range(20):
                 if self.group_number(window) is None:
                     break
                 time.sleep(.05)
             else:
                 raise UiError('The QQ group details panel did not close')
-        if number != binding['id'] or window != self.group_window():
-            raise UiError('The numeric group identity does not match')
-        self.group_proof = self.config, binding['id'], window, time.monotonic() + 15
+        if number is None or window not in self.group_windows():
+            raise UiError('The numeric group identity could not be read')
+        return number
+
+    def verify_group(self, binding, expected_window=None):
+        if binding['kind'] != 'group':
+            raise UiError('The native group worker requires a group binding')
+        group_id = binding['id']
+        previous = self.group_proofs.pop(group_id, None)
+        windows = self.group_windows()
+        if expected_window is not None:
+            windows = [expected_window] if expected_window in windows else []
+        elif previous and previous[0] is self.config and previous[1] in windows:
+            windows.remove(previous[1])
+            windows.insert(0, previous[1])
+        window = next((candidate for candidate in windows if self.read_group_number(candidate) == group_id), None)
+        if window is None:
+            raise UiError('The numeric group identity does not match any visible detached window')
+        self.group_proofs[group_id] = self.config, window, time.monotonic() + 15
         return window
 
     def available(self):
@@ -134,26 +155,26 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
             return False
         for binding in self.config['bindings']:
             try:
-                self.conversation_window(binding)
+                if binding['kind'] == 'group':
+                    if self.group_windows():
+                        return True
+                    continue
+                self.private_main()
             except UiError:
                 continue
             return True
         return False
 
-    def group_ready(self):
-        if not self.config['enabled']:
+    def group_ready(self, binding=None):
+        if not self.config['enabled'] or not self.group_proofs:
             return False
-        if self.group_proof:
-            config, group_id, window, expires = self.group_proof
-            if config is self.config and time.monotonic() < expires:
-                try:
-                    if window == self.group_window() and any(
-                        b['kind'] == 'group' and b['id'] == group_id for b in config['bindings']
-                    ):
-                        return True
-                except UiError:
-                    pass
-        return False
+        group_ids = {binding['id']} if binding else {b['id'] for b in self.config['bindings'] if b['kind'] == 'group'}
+        try:
+            windows = self.group_windows()
+        except UiError:
+            return False
+        return any(group_id in group_ids and config is self.config and time.monotonic() < expires and window in windows
+                   for group_id, (config, window, expires) in self.group_proofs.items())
 
     def ready(self):
         return self.group_ready() or super().ready()
@@ -179,7 +200,6 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
         raise UiError('No fresh numeric QQ profile appeared after the click')
 
     def verify_account(self, binding, window):
-        self.group_proof = None
         for _ in range(2):
             self.focus_conversation(binding, window)
             before = self.visible_profile_numbers()
@@ -200,17 +220,14 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
             return super().select(binding)
         if not self.config['enabled']:
             raise UiError('QQ is offline or the native group is unavailable')
-        window = self.group_window()
+        window = self.verify_group(binding)
         self.verify_account(binding, window)
-        if self.verify_group(binding) != window:
-            self.group_proof = None
-            raise UiError('The detached group changed during account verification')
-        return window
+        return self.verify_group(binding, expected_window=window)
 
     def sender_id(self, binding, window, key):
         self.focus_conversation(binding, window)
         before = self.visible_profile_numbers()
-        if window != self.group_window():
+        if window != self.group_window(binding):
             raise UiError('The verified group window changed before identifying the sender')
         row = dict(self.native_rows(window)).get(key)
         if row is None:
@@ -263,19 +280,18 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
             return super().snapshot(binding, navigate)
         if not navigate:
             raise UiError('Group sender IDs require opening native member profiles')
-        window = self.group_window()
+        group_id = binding['id']
+        baseline = self.group_baselines.get(group_id)
+        if self.group_ready(binding) and baseline:
+            window = self.group_window(binding)
+            if baseline[0] is self.config and baseline[1] == window and all(key in baseline[2] for key, _ in self.native_rows(window)):
+                return []
+        window = self.select(binding)
         rows = self.native_rows(window)
-        baseline = self.group_baseline
-        same_scope = baseline is not None and baseline[0] is self.config and baseline[1:3] == (binding['id'], window)
-        if same_scope and self.group_ready() and all(key in baseline[3] for key, _ in rows):
+        if not baseline or baseline[0] is not self.config or baseline[1] != window:
+            self.group_baselines[group_id] = self.config, window, {key for key, _ in rows}
             return []
-        if window != self.select(binding):
-            raise UiError('The detached group changed while reading its history')
-        rows = self.native_rows(window)
-        if not same_scope:
-            self.group_baseline = self.config, binding['id'], window, {key for key, _ in rows}
-            return []
-        seen = baseline[3]
+        seen = baseline[2]
         events = []
         for key, row in rows:
             if key not in seen:
@@ -304,7 +320,7 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
         try:
             self.activate(button)
             for _ in range(40):
-                if window != self.group_window():
+                if window != self.group_window(binding):
                     raise UiUncertain('The verified group window changed after sending')
                 found = []
                 for key, row in self.native_rows(window):
@@ -335,10 +351,9 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
                 if target['kind'] == 'private':
                     checks.append(super().probe(self.config, target))
                     continue
-                window = self.group_window()
+                window = self.verify_group(target)
                 self.verify_account(target, window)
-                if self.verify_group(target) != window:
-                    raise UiError('The detached group changed during account verification')
+                self.verify_group(target, expected_window=window)
                 checks.append({
                     'identity_verified': True, 'visible_rows': len(self.native_rows(window)),
                     'identity_source': 'native_group_profile_and_account_card',
@@ -351,12 +366,11 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
             return {'identity_verified': True, 'conversations': checks, 'no_qq_message_sent': True}
         finally:
             self.config = old
-            self.group_proof = None
+            self.group_proofs.clear()
 
     def diagnose(self):
         try:
-            self.group_window()
-            available = True
+            available = bool(self.group_windows())
         except UiError:
             available = False
         ready = self.group_ready()

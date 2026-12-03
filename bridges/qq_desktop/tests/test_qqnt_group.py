@@ -45,14 +45,15 @@ class NativeGroupFixture:
 
         self.driver = QQNTGroupDesktop.__new__(QQNTGroupDesktop)
         self.driver.config = self.config
-        self.driver.group_proof = None
-        self.driver.group_baseline = None
+        self.driver.group_proofs = {}
+        self.driver.group_baselines = {}
         self.driver.api = SimpleNamespace(Text=Node, Action=Node, Component=Node, CoordType=SimpleNamespace(SCREEN=0))
         self.driver.app = lambda: self.root
         self.driver.window_showing = lambda node: getattr(node, 'showing', False)
         self.driver._input = SimpleNamespace(paste=self.paste, window_is_mapped=lambda *_: self.card.showing)
         self.driver.open_control = lambda node: node.click()
         self.driver.click_in_conversation = lambda binding, window, node: node.click()
+        self.driver.click_group_window = lambda window, node: node.click()
         self.clicks = 0
         sleep = patch('qq_desktop.qqnt_group.time.sleep')
         sleep.start()
@@ -98,11 +99,11 @@ class NativeGroupTests(NativeGroupFixture, unittest.TestCase):
     def test_editor_may_focus_an_exposed_point_without_clicking_the_popup(self):
         self.driver._input.click = Mock(side_effect=[UiOccluded('covered'), None])
         self.driver.geometry = lambda node: (10, 20, 100, 30) if node is self.editor else (0, 0, 200, 200)
-        QQNTGroupDesktop.click_in_conversation(self.driver, self.binding, self.group, self.editor)
+        QQNTGroupDesktop.click_group_window(self.driver, self.group, self.editor)
         self.driver._input.click.assert_called_with((22, 35, 1, 1), (0, 0, 200, 200), 123)
         self.driver._input.click = Mock(side_effect=UiOccluded('covered'))
         with self.assertRaises(UiOccluded):
-            QQNTGroupDesktop.click_in_conversation(self.driver, self.binding, self.group, self.toggle)
+            QQNTGroupDesktop.click_group_window(self.driver, self.group, self.toggle)
         self.driver._input.click.assert_called_once()
 
     def test_unmapped_profile_is_ignored_even_when_accessibility_reports_visible(self):
@@ -111,14 +112,41 @@ class NativeGroupTests(NativeGroupFixture, unittest.TestCase):
             self.assertEqual(self.driver.visible_profile_numbers(), [])
         self.assertEqual(self.driver.visible_profile_numbers(), [(self.card, '10001')])
 
-    def test_config_allows_one_private_and_one_group_but_rejects_second_group(self):
+    def test_config_allows_three_groups_and_only_one_private(self):
         private = config()['bindings'][0]
-        self.assertEqual(len(validate({**self.config, 'bindings': [private, self.binding]})['bindings']), 2)
+        groups = [self.binding, {**self.binding, 'id': '10008'}, {**self.binding, 'id': '10009'}]
+        self.assertEqual(len(validate({**self.config, 'bindings': [private, *groups]})['bindings']), 4)
         with self.assertRaises(ValueError):
-            validate({**self.config, 'bindings': [self.binding, {**self.binding, 'id': '10008'}]})
+            validate({**self.config, 'bindings': [private, {**private, 'id': '10008'}]})
+
+    def test_numeric_window_routing_keeps_group_histories_separate(self):
+        other = {**self.binding, 'id': '10008'}
+        third = {**self.binding, 'id': '10009'}
+        self.config['bindings'].extend([other, third])
+        second_window, third_window = Node(), Node()
+        self.driver.group_windows = lambda: [third_window, self.group, second_window]
+        self.driver.read_group_number = lambda window: {
+            self.group: self.group_id.value, second_window: '10008', third_window: '10009',
+        }[window]
+        histories = {self.group: self.history.children, second_window: [], third_window: []}
+        original_rows = self.driver.native_rows
+        self.driver.native_rows = lambda window: original_rows(window) if window is self.group else histories[window]
+        self.driver.verify_account = Mock()
+        for binding in self.config['bindings']:
+            self.assertEqual(self.driver.snapshot(binding), [])
+        self.assertIs(self.driver.group_window(other), second_window)
+        self.assertIs(self.driver.group_window(third), third_window)
+        incoming = self.inbound('1234567890000000004')
+        self.history.children.append(incoming)
+        self.assertEqual(self.driver.snapshot(other), [])
+        self.assertEqual(len(self.driver.snapshot(self.binding)), 1)
+        self.group_id.value = '10010'
+        with self.assertRaisesRegex(UiError, 'numeric group identity'):
+            self.driver.select(self.binding)
+        self.assertIs(self.driver.group_window(other), second_window)
 
     def test_no_replay_or_guessing_numeric_id_from_a_nickname(self):
-        self.assertIs(self.driver.group_window(), self.group)
+        self.assertEqual(self.driver.group_windows(), [self.group])
         self.assertEqual(self.driver.snapshot(self.binding), [])
         self.history.children.append(self.inbound('1234567890000000002'))
         messages = self.driver.snapshot(self.binding)

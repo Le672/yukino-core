@@ -125,5 +125,19 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.bridge.config['enabled']=False;r=await self.client.get('/healthz');data=await r.json()
         self.assertFalse(data['enabled']);self.assertNotIn('self_id',data);self.assertNotIn(TOKEN,json.dumps(data))
 
+    async def test_poll_failure_does_not_suppress_heartbeat(self):
+        async def unavailable_conversation():
+            raise UiError('The bound group window is temporarily missing')
+        self.bridge.poll = unavailable_conversation
+        ws = await self.client.ws_connect('/event', headers={'Authorization': 'Bearer '+TOKEN})
+        try:
+            self.assertEqual((await ws.receive_json(timeout=4))['meta_event_type'], 'lifecycle')
+            heartbeat = await ws.receive_json(timeout=4)
+            self.assertEqual(heartbeat['meta_event_type'], 'heartbeat')
+            self.assertTrue(heartbeat['status']['online'])
+            self.assertEqual(self.bridge.last_error, 'UiError')
+        finally:
+            await ws.close()
+
 
 if __name__=='__main__':unittest.main()

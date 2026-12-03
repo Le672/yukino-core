@@ -57,18 +57,25 @@ def create_app(bridge,token,config_path=None):
             if any(sockets.values()):
                 try:
                     events=await bridge.poll()
-                    if time.monotonic()-last_heartbeat>=bridge.config['heartbeat_seconds']:
-                        events.append({'time':int(time.time()),'self_id':int(bridge.config.get('self_id','0')),
-                            'post_type':'meta_event','meta_event_type':'heartbeat','status':await bridge.status(),
-                            'interval':bridge.config['heartbeat_seconds']*1000})
-                        last_heartbeat=time.monotonic()
-                    for event in events:
-                        for socket,wants_events in list(sockets.items()):
-                            if wants_events and not socket.closed:
-                                try:await socket.send_json(event)
-                                except (ConnectionError,RuntimeError):pass
                     bridge.last_error=''
-                except Exception as error:bridge.last_error=type(error).__name__
+                except Exception as error:
+                    events=[]
+                    bridge.last_error=type(error).__name__
+                if time.monotonic()-last_heartbeat>=bridge.config['heartbeat_seconds']:
+                    try:
+                        status=await bridge.status()
+                    except Exception as error:
+                        bridge.last_error=type(error).__name__
+                        status={'online':False,'good':False,'reason':'desktop_status_failed'}
+                    events.append({'time':int(time.time()),'self_id':int(bridge.config.get('self_id','0')),
+                        'post_type':'meta_event','meta_event_type':'heartbeat','status':status,
+                        'interval':bridge.config['heartbeat_seconds']*1000})
+                    last_heartbeat=time.monotonic()
+                for event in events:
+                    for socket,wants_events in list(sockets.items()):
+                        if wants_events and not socket.closed:
+                            try:await socket.send_json(event)
+                            except (ConnectionError,RuntimeError):pass
             await asyncio.sleep(bridge.config['poll_seconds'])
 
     task_key=web.AppKey('desktop_poll_task',asyncio.Task)

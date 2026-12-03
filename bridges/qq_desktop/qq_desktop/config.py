@@ -102,8 +102,8 @@ def validate(raw):
     require(len({(b['kind'], b['id']) for b in bindings}) == len(bindings), 'Duplicate conversation bindings')
     out['bindings'] = bindings
     if native:
-        require(len({b['kind'] for b in bindings}) == len(bindings),
-                'QQNT accepts at most one private binding and one detached group binding')
+        require(sum(b['kind'] == 'private' for b in bindings) <= 1,
+                'QQNT accepts at most one private binding')
         if out.get('self_id'):
             numeric(out['self_id'])
             require(all(b['id'] != out['self_id'] for b in bindings if b['kind'] == 'private'),
