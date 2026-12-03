@@ -4,7 +4,7 @@ import time
 
 from .atspi import UiError, UiUncertain
 from .config import numeric, validate
-from .native_input import X11Clipboard
+from .native_input import UiOccluded, X11Clipboard
 from .native_receive import incoming_attachment
 from .qqnt import QQNTPrivateDesktop, classes
 
@@ -61,7 +61,27 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
             return
         if window != self.group_window():
             raise UiError('The detached group window changed before the click')
-        self.native_input().click(self.geometry(node), self.geometry(window), window.get_process_id())
+        driver, rect = self.native_input(), self.geometry(node)
+        frame, pid = self.geometry(window), window.get_process_id()
+        try:
+            driver.click(rect, frame, pid)
+        except UiOccluded:
+            if 'ExEditor-qq-msg-editor' not in classes(node):
+                raise
+            # A native member card may cover the middle of the editor and be
+            # kept above its parent. Focus an exposed point inside the editor.
+            x, y, width, height = rect
+            if width < 40 or height < 20:
+                raise
+            for target in ((x + 12, y + height // 2), (x + width - 12, y + height // 2)):
+                if window != self.group_window() or self.geometry(node) != rect:
+                    raise UiError('The detached group or editor changed before focusing')
+                try:
+                    driver.click((*target, 1, 1), frame, pid)
+                    return
+                except UiOccluded:
+                    continue
+            raise
 
     def group_number(self, window):
         cards = [node for node, _ in self.walk(window) if 'group-profile-card__groupcode-wrap' in classes(node)]

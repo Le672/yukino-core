@@ -14,6 +14,10 @@ import time
 from .atspi import UiError
 
 
+class UiOccluded(UiError):
+    """The pointer is over a different native window."""
+
+
 class XWindowAttributes(c.Structure):
     _fields_ = [
         ('x', c.c_int), ('y', c.c_int), ('width', c.c_int), ('height', c.c_int),
@@ -156,7 +160,7 @@ class X11Clipboard:
         if mask.value & (1 | 4 | 8 | 32 | 64 | 128 | 0x1f00):
             raise UiError('A modifier or mouse button is held; release it in the remote desktop')
         if expected_frame is not None and child.value != expected_frame:
-            raise UiError('Another window covers the verified QQ control')
+            raise UiOccluded('Another window covers the verified QQ control')
         return rx.value, ry.value
 
     def paste(self, text, rect, pid, readback):

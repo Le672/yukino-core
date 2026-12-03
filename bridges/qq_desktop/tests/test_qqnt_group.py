@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from qq_desktop.atspi import UiError, UiUncertain
 from qq_desktop.bridge import Bridge
 from qq_desktop.config import validate
+from qq_desktop.native_input import UiOccluded
 from qq_desktop.qqnt_group import QQNTGroupDesktop
 from test_qqnt import Node, config, text_row
 
@@ -94,6 +95,16 @@ class NativeGroupFixture:
 
 
 class NativeGroupTests(NativeGroupFixture, unittest.TestCase):
+    def test_editor_may_focus_an_exposed_point_without_clicking_the_popup(self):
+        self.driver._input.click = Mock(side_effect=[UiOccluded('covered'), None])
+        self.driver.geometry = lambda node: (10, 20, 100, 30) if node is self.editor else (0, 0, 200, 200)
+        QQNTGroupDesktop.click_in_conversation(self.driver, self.binding, self.group, self.editor)
+        self.driver._input.click.assert_called_with((22, 35, 1, 1), (0, 0, 200, 200), 123)
+        self.driver._input.click = Mock(side_effect=UiOccluded('covered'))
+        with self.assertRaises(UiOccluded):
+            QQNTGroupDesktop.click_in_conversation(self.driver, self.binding, self.group, self.toggle)
+        self.driver._input.click.assert_called_once()
+
     def test_unmapped_profile_is_ignored_even_when_accessibility_reports_visible(self):
         self.open_profile('10001')
         with patch.object(self.driver._input, 'window_is_mapped', return_value=False):
