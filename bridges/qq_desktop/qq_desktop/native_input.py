@@ -112,6 +112,19 @@ class X11Clipboard:
             raise UiError('Native QQ window PID/geometry is missing or ambiguous')
         return matches[0]
 
+    def window_is_mapped(self, rect, pid):
+        display = self.x.XOpenDisplay(os.environ.get('DISPLAY', '').encode())
+        if not display:
+            raise UiError('Cannot open the calibrated X11 display')
+        try:
+            try:
+                self._window(display, rect, pid)
+            except UiError:
+                return False
+            return True
+        finally:
+            self.x.XCloseDisplay(display)
+
     def _top_level(self, display, client):
         root = self.x.XDefaultRootWindow(display)
         window = client

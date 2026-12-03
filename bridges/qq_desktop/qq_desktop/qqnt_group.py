@@ -140,7 +140,13 @@ class QQNTGroupDesktop(QQNTPrivateDesktop):
 
     def visible_profile_numbers(self):
         self._profile_cache = None
-        return [(card, number) for card, number, _ in self.account_profiles(visible_only=True)]
+        # Electron can keep SHOWING and VISIBLE set after a popup is unmapped.
+        # Confirm the X11 mapping before comparing profile transitions.
+        profiles = []
+        for card, number, _ in self.account_profiles(visible_only=True):
+            if self.native_input().window_is_mapped(self.geometry(card), card.get_process_id()):
+                profiles.append((card, number))
+        return profiles
 
     def fresh_profile_number(self, before):
         for _ in range(30):

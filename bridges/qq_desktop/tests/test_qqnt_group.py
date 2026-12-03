@@ -49,7 +49,7 @@ class NativeGroupFixture:
         self.driver.api = SimpleNamespace(Text=Node, Action=Node, Component=Node, CoordType=SimpleNamespace(SCREEN=0))
         self.driver.app = lambda: self.root
         self.driver.window_showing = lambda node: getattr(node, 'showing', False)
-        self.driver._input = SimpleNamespace(paste=self.paste)
+        self.driver._input = SimpleNamespace(paste=self.paste, window_is_mapped=lambda *_: self.card.showing)
         self.driver.open_control = lambda node: node.click()
         self.driver.click_in_conversation = lambda binding, window, node: node.click()
         self.clicks = 0
@@ -94,6 +94,12 @@ class NativeGroupFixture:
 
 
 class NativeGroupTests(NativeGroupFixture, unittest.TestCase):
+    def test_unmapped_profile_is_ignored_even_when_accessibility_reports_visible(self):
+        self.open_profile('10001')
+        with patch.object(self.driver._input, 'window_is_mapped', return_value=False):
+            self.assertEqual(self.driver.visible_profile_numbers(), [])
+        self.assertEqual(self.driver.visible_profile_numbers(), [(self.card, '10001')])
+
     def test_config_allows_one_private_and_one_group_but_rejects_second_group(self):
         private = config()['bindings'][0]
         self.assertEqual(len(validate({**self.config, 'bindings': [private, self.binding]})['bindings']), 2)
